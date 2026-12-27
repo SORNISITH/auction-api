@@ -254,3 +254,55 @@ func env(name, fallback string) string {
 	}
 	return fallback
 }
+
+func TestLateBidAndSecondBidder(t *testing.T) {
+	eachDatabase(t, []string{"auctions", "bids"}, func(t *testing.T, db *sql.DB, dialect, table string) {
+		ctx, back := t.Context(), 0
+		m := New(Config{DB: db, Dialect: dialect, TablePrefix: table, ExtraTime: 2 * time.Minute, SecondBid: true,
+			Items:   func(context.Context, string, string) ([]Item, error) { return []Item{{ID: "lamp"}}, nil },
+			Release: func(context.Context, *sql.Tx, string) error { back++; return nil },
+		})
+		if err := m.Init(); err != nil {
+			t.Fatal(err)
+		}
+		a, err := m.Create(ctx, NewAuction{Item: "lamp", SellerID: "ann", StartCents: 100, StepCents: 100, EndsAt: time.Now().Add(time.Hour).UnixMilli()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bid := func(user string, cents int64) Auction {
+			t.Helper()
+			now, err := m.Bid(ctx, a.ID, user, cents)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return now
+		}
+		if now := bid("bob", 100); now.EndsAt != a.EndsAt {
+			t.Fatal("an early bid moved the end")
+		}
+		if _, err := m.auctions.Exec(ctx, "UPDATE {t} SET ends_at = ? WHERE id = ?", time.Now().Add(20*time.Second).UnixMilli(), a.ID); err != nil {
+			t.Fatal(err)
+		}
+		bid("eve", 200)
+		bid("bob", 300)
+		if now := bid("eve", 400); now.EndsAt < time.Now().Add(110*time.Second).UnixMilli() {
+			t.Fatal("a late bid did not move the end")
+		}
+		for _, want := range []struct {
+			column, status, winner string
+			cents                  int64
+			back                   int
+		}{{"ends_at", Won, "eve", 400, 0}, {"until_at", Won, "bob", 300, 0}, {"until_at", Expired, "bob", 300, 1}} {
+			if _, err := m.auctions.Exec(ctx, "UPDATE {t} SET "+want.column+" = 1 WHERE id = ?", a.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.Finish(ctx); err != nil {
+				t.Fatal(err)
+			}
+			now, err := m.Auction(ctx, a.ID)
+			if err != nil || now.Status != want.status || now.WinnerID != want.winner || now.PriceCents != want.cents || back != want.back {
+				t.Fatal(now, back, "want", want, err)
+			}
+		}
+	})
+}

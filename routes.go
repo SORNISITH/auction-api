@@ -28,9 +28,10 @@ type View struct {
 	Status       string    `json:"status"` // also "ended": over, the result comes in a minute
 	Until        int64     `json:"until,omitempty"`
 	Note         string    `json:"note,omitempty"`
-	Mine         bool      `json:"mine"`    // this visitor sells it
-	Leading      bool      `json:"leading"` // this visitor has the highest bid
-	Now          int64     `json:"now"`     // clock of the server
+	Mine         bool      `json:"mine"`            // this visitor sells it
+	Leading      bool      `json:"leading"`         // this visitor has the highest bid
+	Now          int64     `json:"now"`             // clock of the server
+	Extra        int64     `json:"extra,omitempty"` // minutes that a late bid adds, only for one open auction
 	History      []BidView `json:"history,omitempty"`
 }
 
@@ -152,6 +153,9 @@ func (m *Module) handleOne(c *gin.Context) {
 		if names[bids[i].UserID] == "" {
 			names[bids[i].UserID] = fmt.Sprintf("Bidder %d", len(names)+1)
 		}
+	}
+	if a.Status == Open {
+		v.Extra = int64(m.config.ExtraTime / time.Minute)
 	}
 	for _, b := range bids {
 		v.History = append(v.History, BidView{names[b.UserID], id != "" && b.UserID == id, b.Cents, b.CreatedAt})

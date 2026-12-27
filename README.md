@@ -28,6 +28,8 @@ jobs.Every("auctions", time.Minute, auctions.Finish) // ends the auctions
 | `AskSeller` | `bool` | `false`: the seller decides only below the secret price; `true`: always |
 | `DecideTime` | `time.Duration` | `72 * time.Hour` for the seller |
 | `BuyTime` | `time.Duration` | `72 * time.Hour` for the winner |
+| `ExtraTime` | `time.Duration` | `0` = off; `2 * time.Minute`: a bid in the last 2 minutes moves the end to 2 minutes later |
+| `SecondBid` | `bool` | `false`; `true`: when the winner does not buy, the second bidder gets the item for the own bid, once |
 | `MaxTime` | `time.Duration` | `30 * 24 * time.Hour` |
 | `OnChange` | `func(ctx, a Auction)` | none; every new status |
 | `OnOutbid` | `func(ctx, a Auction, userID string)` | none; this user had the highest bid |
@@ -93,6 +95,7 @@ err = dbtable.Tx(ctx, db.DB, func(tx *sql.Tx) error {
 
 ## Limits
 
-- A bid is one price: no automatic bids up to a maximum, no extra time for a bid in the last second.
-- When the winner does not buy, the item goes back to the seller, not to the second bidder.
+- A bid is one price: no automatic bids up to a maximum.
+- `ExtraTime` has no last end: the auction goes on while people bid.
+- `SecondBid`: `OnChange` gets `won` again, or `decide` with `AskSeller` or below the secret price, with the second bidder in `WinnerID`.
 - The secret price is only told to the seller, others see if it is reached.

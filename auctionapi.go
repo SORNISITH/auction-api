@@ -114,6 +114,8 @@ type Config struct {
 	MaxTime     time.Duration                                                // 30 * 24 * time.Hour (default), how far ahead an auction may end
 	DecideTime  time.Duration                                                // 72 * time.Hour (default), for the seller
 	BuyTime     time.Duration                                                // 72 * time.Hour (default), for the winner
+	ExtraTime   time.Duration                                                // 0 (default) = off; 2 * time.Minute: a bid in the last 2 minutes moves the end to 2 minutes later
+	SecondBid   bool                                                         // true -> when the winner does not buy, the second bidder gets the item for the own bid, once
 	OnChange    func(ctx context.Context, auction Auction)                   // new, over, won, expired: send a message
 	OnOutbid    func(ctx context.Context, auction Auction, userID string)    // this user had the highest bid until now
 	UI          Frontend                                                     // auctionui.New(auctionui.Config{})
@@ -297,9 +299,10 @@ func (m *Module) Bid(ctx context.Context, id, userID string, cents int64) (Aucti
 	}
 	before := a
 	a.PriceCents, a.WinnerID, a.Bids = cents, userID, a.Bids+1
+	a.EndsAt = max(a.EndsAt, now+m.config.ExtraTime.Milliseconds())
 	err = dbtable.Tx(ctx, m.config.DB, func(tx *sql.Tx) error {
 		// The number of bids is the version: two bids at the same moment cannot both win.
-		n, err := m.auctions.In(tx).Exec(ctx, "UPDATE {t} SET price_cents = ?, winner_id = ?, bids = ? WHERE id = ? AND status = ? AND bids = ? AND ends_at > ?", a.PriceCents, a.WinnerID, a.Bids, id, Open, before.Bids, time.Now().UnixMilli())
+		n, err := m.auctions.In(tx).Exec(ctx, "UPDATE {t} SET price_cents = ?, winner_id = ?, bids = ?, ends_at = ? WHERE id = ? AND status = ? AND bids = ? AND ends_at > ?", a.PriceCents, a.WinnerID, a.Bids, a.EndsAt, id, Open, before.Bids, time.Now().UnixMilli())
 		if err != nil {
 			return err
 		}
@@ -319,7 +322,13 @@ func (m *Module) Bid(ctx context.Context, id, userID string, cents int64) (Aucti
 
 // move [Private]: changes the status if nobody changed the auction since it was read, and gives the item back when it is not sold.
 func (m *Module) move(ctx context.Context, a Auction, status, note string) (Auction, error) {
+	return m.moveTo(ctx, a, a.WinnerID, a.PriceCents, status, note)
+}
+
+// moveTo [Private]: like move, also with another winner and price.
+func (m *Module) moveTo(ctx context.Context, a Auction, winner string, cents int64, status, note string) (Auction, error) {
 	old := a
+	a.WinnerID, a.PriceCents = winner, cents
 	a.Status, a.Note, a.Until = status, note, 0
 	switch status {
 	case Decide:
@@ -328,7 +337,7 @@ func (m *Module) move(ctx context.Context, a Auction, status, note string) (Auct
 		a.Until = time.Now().Add(m.config.BuyTime).UnixMilli()
 	}
 	err := dbtable.Tx(ctx, m.config.DB, func(tx *sql.Tx) error {
-		n, err := m.auctions.In(tx).Exec(ctx, "UPDATE {t} SET status = ?, note = ?, until_at = ? WHERE id = ? AND status = ? AND bids = ?", a.Status, a.Note, a.Until, a.ID, old.Status, old.Bids)
+		n, err := m.auctions.In(tx).Exec(ctx, "UPDATE {t} SET status = ?, note = ?, until_at = ?, winner_id = ?, price_cents = ? WHERE id = ? AND status = ? AND bids = ? AND until_at = ?", a.Status, a.Note, a.Until, a.WinnerID, a.PriceCents, a.ID, old.Status, old.Bids, old.Until)
 		if err != nil {
 			return err
 		}
@@ -352,24 +361,47 @@ func (m *Module) Finish(ctx context.Context) error {
 	now := time.Now().UnixMilli()
 	over, err := m.auctions.Find(ctx, "WHERE status = ? AND ends_at <= ? OR status IN (?, ?) AND until_at <= ? ORDER BY ends_at LIMIT 500", Open, now, Decide, Won, now)
 	for _, a := range over {
-		status := Won
+		status, winner, cents := Won, a.WinnerID, a.PriceCents
+		if a.Status == Won && m.config.SecondBid {
+			second, e := m.second(ctx, a)
+			if e != nil {
+				err = errors.Join(err, e)
+				continue
+			}
+			if second.UserID != "" {
+				winner, cents = second.UserID, second.Cents
+			}
+		}
 		switch {
 		case a.Status == Decide:
 			status = Rejected
-		case a.Status == Won:
+		case a.Status == Won && winner == a.WinnerID:
 			status = Expired
 		case a.Bids == 0:
 			status = Unsold
-		case m.config.AskSeller || a.PriceCents < a.ReserveCents:
+		case m.config.AskSeller || cents < a.ReserveCents:
 			status = Decide
 		}
-		_, e := m.move(ctx, a, status, "")
+		_, e := m.moveTo(ctx, a, winner, cents, status, "")
 		var changed *Error
 		if !errors.As(e, &changed) { // another server did it, or a last bid came in: again next time
 			err = errors.Join(err, e)
 		}
 	}
 	return err
+}
+
+// second [Private]: the highest bid of another person when the first winner did not buy, empty when the second one had the chance already.
+func (m *Module) second(ctx context.Context, a Auction) (Bid, error) {
+	best, err := m.bids.Find(ctx, "WHERE auction_id = ? ORDER BY cents DESC LIMIT 1", a.ID)
+	if err != nil || len(best) == 0 || best[0].Cents != a.PriceCents {
+		return Bid{}, err
+	}
+	next, err := m.bids.Find(ctx, "WHERE auction_id = ? AND user_id <> ? AND user_id <> '' ORDER BY cents DESC LIMIT 1", a.ID, a.WinnerID)
+	if err != nil || len(next) == 0 {
+		return Bid{}, err
+	}
+	return next[0], nil
 }
 
 // Answer [Public]: the seller accepts or refuses the highest bid.
