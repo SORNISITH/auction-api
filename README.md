@@ -1,5 +1,7 @@
 # auction-api: Auctions with bids for a shop or marketplace
 
+**[Example](https://sornisith.github.io/example/auction-api)**
+
 People sell a thing to the person with the highest bid. Two bids at the same moment can never both win, the database decides. The seller can keep a secret lowest price, the winner has some days to buy.
 
 ## Configuration
