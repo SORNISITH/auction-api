@@ -277,6 +277,17 @@ func TestLateBidAndSecondBidder(t *testing.T) {
 			}
 			return now
 		}
+		m.config.Hidden = func(_ context.Context, a Auction) (bool, error) { return a.SellerID == "ann", nil }
+		if all, err := m.Auctions(ctx, ""); err != nil || len(all) != 0 {
+			t.Error("a hidden auction is in the list: ", all, err)
+		}
+		if _, err := m.Bid(ctx, a.ID, "bob", 100); err == nil {
+			t.Error("a bid on a hidden auction")
+		}
+		m.config.Hidden = nil
+		if all, err := m.Auctions(ctx, ""); err != nil || len(all) != 1 {
+			t.Error("the auction does not come back: ", all, err)
+		}
 		if now := bid("bob", 100); now.EndsAt != a.EndsAt {
 			t.Fatal("an early bid moved the end")
 		}

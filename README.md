@@ -32,6 +32,7 @@ jobs.Every("auctions", time.Minute, auctions.Finish) // ends the auctions
 | `BuyTime` | `time.Duration` | `72 * time.Hour` for the winner |
 | `ExtraTime` | `time.Duration` | `0` = off; `2 * time.Minute`: a bid in the last 2 minutes moves the end to 2 minutes later |
 | `SecondBid` | `bool` | `false`; `true`: when the winner does not buy, the second bidder gets the item for the own bid, once |
+| `Hidden` | `func(ctx, Auction) (bool, error)` | none; `true`: nobody sees the auction or bids on it, only its seller and the `Admin` |
 | `MaxTime` | `time.Duration` | `30 * 24 * time.Hour` |
 | `OnChange` | `func(ctx, a Auction)` | none; every new status |
 | `OnOutbid` | `func(ctx, a Auction, userID string)` | none; this user had the highest bid |

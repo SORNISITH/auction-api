@@ -116,6 +116,7 @@ type Config struct {
 	BuyTime     time.Duration                                                // 72 * time.Hour (default), for the winner
 	ExtraTime   time.Duration                                                // 0 (default) = off; 2 * time.Minute: a bid in the last 2 minutes moves the end to 2 minutes later
 	SecondBid   bool                                                         // true -> when the winner does not buy, the second bidder gets the item for the own bid, once
+	Hidden      func(ctx context.Context, auction Auction) (bool, error)     // true -> nobody sees it or bids on it, only its seller and the Admin; nil -> none
 	OnChange    func(ctx context.Context, auction Auction)                   // new, over, won, expired: send a message
 	OnOutbid    func(ctx context.Context, auction Auction, userID string)    // this user had the highest bid until now
 	UI          Frontend                                                     // auctionui.New(auctionui.Config{})
@@ -254,7 +255,37 @@ func (m *Module) Auctions(ctx context.Context, after string) ([]Auction, error) 
 		}
 		from, id = max(from, last.EndsAt), last.ID
 	}
-	return m.auctions.Find(ctx, "WHERE status = ? AND (ends_at > ? OR ends_at = ? AND id > ?) ORDER BY ends_at, id LIMIT 100", Open, from, from, id)
+	shown := []Auction{}
+	for { // a page full of hidden ones is not the end
+		found, err := m.auctions.Find(ctx, "WHERE status = ? AND (ends_at > ? OR ends_at = ? AND id > ?) ORDER BY ends_at, id LIMIT 100", Open, from, from, id)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range found {
+			hidden, err := m.hidden(ctx, a)
+			if err != nil {
+				return nil, err
+			}
+			if !hidden {
+				shown = append(shown, a)
+			}
+			if len(shown) == 100 {
+				return shown, nil
+			}
+		}
+		if len(found) < 100 {
+			return shown, nil
+		}
+		from, id = found[99].EndsAt, found[99].ID
+	}
+}
+
+// hidden [Private]: tells if Config.Hidden hides an auction.
+func (m *Module) hidden(ctx context.Context, a Auction) (bool, error) {
+	if m.config.Hidden == nil {
+		return false, nil
+	}
+	return m.config.Hidden(ctx, a)
 }
 
 // Bids [Public]: returns the bids, the highest first, 100 at most.
@@ -281,9 +312,15 @@ func (m *Module) All(ctx context.Context, status string) ([]Auction, error) {
 func (m *Module) Bid(ctx context.Context, id, userID string, cents int64) (Auction, error) {
 	now := time.Now().UnixMilli()
 	a, err := m.Auction(ctx, id)
+	hidden := false
+	if err == nil {
+		hidden, err = m.hidden(ctx, a)
+	}
 	switch {
 	case err != nil:
 		return a, err
+	case hidden:
+		return Auction{}, &Error{404, "this auction does not exist"}
 	case a.Status != Open || a.EndsAt <= now:
 		return a, &Error{409, "this auction is over"}
 	case a.StartsAt > now:

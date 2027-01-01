@@ -142,6 +142,13 @@ func (m *Module) handleList(c *gin.Context) {
 // handleOne [Route]: GET /api/auctions/:id
 func (m *Module) handleOne(c *gin.Context) {
 	a, err := m.Auction(c.Request.Context(), c.Param("id"))
+	if err == nil && a.SellerID != m.userID(c) {
+		if hidden, failed := m.hidden(c.Request.Context(), a); failed != nil {
+			err = failed
+		} else if hidden {
+			err = &Error{404, "this auction does not exist"}
+		}
+	}
 	if err != nil {
 		m.answer(c, nil, err)
 		return
